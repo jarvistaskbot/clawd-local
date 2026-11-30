@@ -16,10 +16,9 @@ if [ -f "$PIDFILE" ]; then
     rm -f "$PIDFILE"
 fi
 
-# Kill any stray bot instances. Anchored to end-of-cmdline so it only matches
-# "<python> main.py" itself — an unanchored "main.py" also matches claude CLI
-# processes whose prompt text mentions main.py, killing in-flight tasks.
+# Kill any stray bot instances and leftover claude subprocesses
 pkill -9 -f "[Pp]ython[0-9.]* main\.py$" 2>/dev/null
+pkill -9 -f "claude" 2>/dev/null
 sleep 4
 
 # Wait for network (up to 90s)
