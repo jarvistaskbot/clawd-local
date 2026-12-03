@@ -89,6 +89,7 @@ from media_handler import (
     extract_video_frame, process_video, cleanup_temp_file, is_text_file, is_image_file,
     read_text_file, is_inbox_file, save_inbox_file,
     extract_video_url, download_video_from_url,
+    is_spreadsheet_file, is_presentation_file, read_xlsx, read_pptx,
 )
 
 logging.basicConfig(
@@ -1016,6 +1017,12 @@ async def document_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif is_text_file(filename):
             local_path = await download_telegram_file(context.bot, doc.file_id, suffix=os.path.splitext(filename)[1])
             prompt = await read_text_file(local_path, filename)
+        elif is_spreadsheet_file(filename):
+            local_path = await download_telegram_file(context.bot, doc.file_id, suffix=os.path.splitext(filename)[1])
+            prompt = await read_xlsx(local_path, filename)
+        elif is_presentation_file(filename):
+            local_path = await download_telegram_file(context.bot, doc.file_id, suffix=os.path.splitext(filename)[1])
+            prompt = await read_pptx(local_path, filename)
         elif is_inbox_file(filename):
             size_mb = (doc.file_size or 0) / (1024 * 1024)
             if size_mb > 20:

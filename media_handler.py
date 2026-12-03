@@ -28,6 +28,10 @@ TEXT_EXTENSIONS = {
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff"}
 
+# Office OOXML files parsed to text so the agent can read their content directly
+SPREADSHEET_EXTENSIONS = {".xlsx", ".xlsm"}
+PRESENTATION_EXTENSIONS = {".pptx"}
+
 # Binary files saved to the persistent inbox (not temp) so the agent can inspect them
 INBOX_EXTENSIONS = {
     ".stl", ".3mf", ".obj", ".glb", ".gltf", ".ply",
@@ -399,3 +403,105 @@ async def read_text_file(local_path: str, filename: str) -> str:
         return f"User sent a file: {filename}\n\n```\n{content}\n```"
     except Exception as e:
         return f"Could not read file {filename}: {e}"
+
+
+def is_spreadsheet_file(filename: str) -> bool:
+    _, ext = os.path.splitext(filename.lower())
+    return ext in SPREADSHEET_EXTENSIONS
+
+
+def is_presentation_file(filename: str) -> bool:
+    _, ext = os.path.splitext(filename.lower())
+    return ext in PRESENTATION_EXTENSIONS
+
+
+# Cap on extracted text so a huge workbook/deck can't blow up the prompt
+_OFFICE_MAX_CHARS = 50000
+
+
+async def read_xlsx(local_path: str, filename: str) -> str:
+    """Extract cell values from an .xlsx/.xlsm workbook as text, one block per sheet."""
+    try:
+        import openpyxl
+    except ImportError:
+        return (
+            f"Could not read spreadsheet {filename}: the openpyxl library is not "
+            "installed on the Mac mini (pip3 install --user openpyxl)."
+        )
+    try:
+        # data_only returns the last-computed value of formula cells, not the formula.
+        wb = openpyxl.load_workbook(local_path, read_only=True, data_only=True)
+    except Exception as e:
+        return f"Could not open spreadsheet {filename}: {e}"
+    try:
+        parts = [f"User sent a spreadsheet: {filename} ({len(wb.sheetnames)} sheet(s))"]
+        total = 0
+        truncated = False
+        for ws in wb.worksheets:
+            parts.append(f"\n=== Sheet: {ws.title} ===")
+            row_count = 0
+            for row in ws.iter_rows(values_only=True):
+                cells = ["" if v is None else str(v) for v in row]
+                while cells and cells[-1] == "":  # drop trailing empty cells
+                    cells.pop()
+                line = " | ".join(cells)
+                parts.append(line)
+                total += len(line) + 1
+                row_count += 1
+                if row_count >= 500:
+                    parts.append("... (sheet truncated at 500 rows)")
+                    break
+                if total > _OFFICE_MAX_CHARS:
+                    truncated = True
+                    break
+            if truncated:
+                parts.append("... (spreadsheet truncated)")
+                break
+        return "\n".join(parts)
+    except Exception as e:
+        return f"Could not read spreadsheet {filename}: {e}"
+    finally:
+        wb.close()
+
+
+async def read_pptx(local_path: str, filename: str) -> str:
+    """Extract slide text from a .pptx deck (stdlib only: it's a zip of XML)."""
+    import zipfile
+    from xml.etree import ElementTree as ET
+
+    # Text runs live in <a:t> elements in the DrawingML namespace.
+    text_tag = "{http://schemas.openxmlformats.org/drawingml/2006/main}t"
+    try:
+        zf = zipfile.ZipFile(local_path)
+    except Exception as e:
+        return f"Could not open presentation {filename}: {e}"
+    try:
+        def slide_num(name):
+            m = re.search(r"slide(\d+)\.xml$", name)
+            return int(m.group(1)) if m else 0
+
+        slide_names = sorted(
+            (n for n in zf.namelist()
+             if n.startswith("ppt/slides/slide") and n.endswith(".xml")),
+            key=slide_num,
+        )
+        parts = [f"User sent a presentation: {filename} ({len(slide_names)} slide(s))"]
+        total = 0
+        for idx, name in enumerate(slide_names, 1):
+            try:
+                tree = ET.fromstring(zf.read(name))
+            except Exception:
+                continue
+            texts = [el.text for el in tree.iter(text_tag) if el.text]
+            slide_text = "\n".join(texts).strip()
+            parts.append(f"\n=== Slide {idx} ===")
+            parts.append(slide_text if slide_text else "(no text)")
+            total += len(slide_text)
+            if total > _OFFICE_MAX_CHARS:
+                parts.append("... (presentation truncated)")
+                break
+        return "\n".join(parts)
+    except Exception as e:
+        return f"Could not read presentation {filename}: {e}"
+    finally:
+        zf.close()
